@@ -1,0 +1,4 @@
+openpyxl
+langchain_core
+pandas
+numpy
