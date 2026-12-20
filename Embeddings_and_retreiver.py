@@ -1,20 +1,19 @@
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_chroma import Chroma
+from pathlib import Path
 import os
-import glob
 import shutil
 import hashlib
 import streamlit as st
 
-PERSIST_DIR = "chroma_db_3"
+BASE_DIR = Path(__file__).resolve().parent
+PERSIST_DIR = str(BASE_DIR / "chroma_db_3")
 COLLECTION_NAME = "price_analysis"
 MODEL_NAME = "BAAI/bge-m3"
 FINGERPRINT_FILE = os.path.join(PERSIST_DIR, "fingerprint.txt")
 
-# عدّل المسار ده على مكان ملفات الإكسل عندك
-EXCEL_FILES = sorted(glob.glob("data/*.xlsx"))
-# documents.py داخل في البصمة: لو غيّرت منطق بناء المستندات القاعدة تتبني تاني
-SOURCE_FILES = EXCEL_FILES + ["documents.py"]
+EXCEL_EXTS = {".xlsx", ".xlsm", ".xls"}
+SKIP_DIRS = {".git", "chroma_db_3", "__pycache__", "venv", ".venv"}
 
 embeddings = HuggingFaceEmbeddings(
     model_name=MODEL_NAME,
@@ -23,48 +22,68 @@ embeddings = HuggingFaceEmbeddings(
 )
 
 
-def _source_fingerprint():
-    """بصمة من ملفات المصدر نفسها (من غير ما نقرا الإكسل بـ pandas/openpyxl)."""
-    if not EXCEL_FILES:
-        raise RuntimeError("مفيش ملفات إكسل متلقية. راجع EXCEL_FILES.")
+def _find_excel_files():
+    files = []
+    for p in BASE_DIR.rglob("*"):
+        rel = p.relative_to(BASE_DIR)
+        if any(part in SKIP_DIRS for part in rel.parts):
+            continue
+        if p.is_file() and p.suffix.lower() in EXCEL_EXTS and not p.name.startswith("~$"):
+            files.append(p)
+    return sorted(files)
+
+
+def _source_fingerprint(excel_files):
     h = hashlib.sha256()
     h.update(MODEL_NAME.encode("utf-8"))
-    for path in SOURCE_FILES:
-        h.update(os.path.basename(path).encode("utf-8"))
+    for path in excel_files + [BASE_DIR / "documents.py"]:
+        h.update(path.name.encode("utf-8"))
         with open(path, "rb") as f:
             for chunk in iter(lambda: f.read(1 << 20), b""):
                 h.update(chunk)
     return h.hexdigest()
 
 
+def _load_existing():
+    return Chroma(
+        collection_name=COLLECTION_NAME,
+        embedding_function=embeddings,
+        persist_directory=PERSIST_DIR,
+    )
+
+
 @st.cache_resource
 def Storage():
-    fingerprint = _source_fingerprint()
+    excel_files = _find_excel_files()
+    db_exists = os.path.exists(FINGERPRINT_FILE)
 
-    # القاعدة موجودة ومبنية من نفس الملفات: حمّلها على طول
-    if os.path.exists(FINGERPRINT_FILE):
+    # مفيش إكسل بس فيه قاعدة جاهزة (مترفوعة مع الـ repo): حمّلها زي ما هي
+    if not excel_files:
+        if db_exists:
+            print("No Excel files found, loading prebuilt Vector Database...")
+            return _load_existing()
+        raise RuntimeError(
+            f"مفيش ملفات إكسل ولا قاعدة جاهزة. BASE_DIR={BASE_DIR} | "
+            f"المحتوى: {sorted(os.listdir(BASE_DIR))}"
+        )
+
+    fingerprint = _source_fingerprint(excel_files)
+
+    if db_exists:
         with open(FINGERPRINT_FILE, encoding="utf-8") as f:
-            saved = f.read().strip()
-        if saved == fingerprint:
-            print("Loading existing Vector Database...")
-            return Chroma(
-                collection_name=COLLECTION_NAME,
-                embedding_function=embeddings,
-                persist_directory=PERSIST_DIR,
-            )
+            if f.read().strip() == fingerprint:
+                print("Loading existing Vector Database...")
+                return _load_existing()
 
-    # أول مرة أو الملفات اتغيرت: هنا بس الإكسل بيتقرا
     print("Creating new Vector Database...")
-    from documents import docs   # import هنا عشان ميتنفذش غير وقت البناء
+    from documents import docs
 
     DOCS1, DOCS2 = docs()
     documents = DOCS1 + DOCS2
 
     shutil.rmtree(PERSIST_DIR, ignore_errors=True)
     if os.path.exists(PERSIST_DIR):
-        raise RuntimeError(
-            f"مقدرتش أمسح الفولدر {PERSIST_DIR}. اقفل أي تطبيق شغال عليه وجرّب تاني."
-        )
+        raise RuntimeError(f"مقدرتش أمسح الفولدر {PERSIST_DIR}.")
 
     ids = [
         f"{d.metadata['project_name']}_{d.metadata['sheet_name']}_{i}"
@@ -80,7 +99,6 @@ def Storage():
         persist_directory=PERSIST_DIR,
     )
 
-    # البصمة بتتكتب في الآخر، فلو البناء فشل في النص هيتعاد في المرة الجاية
     with open(FINGERPRINT_FILE, "w", encoding="utf-8") as f:
         f.write(fingerprint)
 
