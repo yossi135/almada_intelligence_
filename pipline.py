@@ -304,7 +304,7 @@ with st.sidebar:
     top_k = st.slider(
         "Retrieved Documents",
         min_value=1,
-        max_value=5,
+        max_value=10,
         value=3
     )
 
@@ -404,6 +404,7 @@ if question:
                 st.markdown(answer)
 
                 notice = None
+                saved_docs = []
 
                 # No relevant information found
                 if is_not_found(answer):

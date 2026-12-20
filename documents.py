@@ -26,6 +26,6 @@ def file_doc(name,path,project_name,process):
 
 def docs():
     global DOCS1, DOCS2
-    DOCS1=file_doc("Doc.txt", "C:\\Users\\almada-AIEnge\\Desktop\\RAG\\تحليل الاسعار.xlsx", "تحليل الاسعار قسم الاعتيادي  مشروع هناجر العبور",'تحليل الاسعار')
-    DOCS2=file_doc("Doc2.txt", "C:\\Users\\almada-AIEnge\\Desktop\\RAG\\ملخص المشروع.xlsx 8-2-2026.xlsx", "ملخص المشروع هناجر العبور",'ملخص المشروع')
+    DOCS1=file_doc("Doc.txt", r"C:\Users\almada-AIEnge\Desktop\almada_intelligence\تحليل الاسعار.xlsx", "تحليل الاسعار قسم الاعتيادي  مشروع هناجر العبور",'تحليل الاسعار')
+    DOCS2=file_doc("Doc2.txt", r"C:\Users\almada-AIEnge\Desktop\almada_intelligence\ملخص المشروع.xlsx 8-2-2026.xlsx", "ملخص المشروع هناجر العبور",'ملخص المشروع')
     return DOCS1, DOCS2

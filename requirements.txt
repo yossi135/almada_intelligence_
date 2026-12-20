@@ -2,3 +2,11 @@ openpyxl
 langchain_core
 pandas
 numpy
+streamlit
+python-dotenv
+langchain-huggingface
+sentence-transformers
+langchain-chroma
+chromadb
+langchain-groq
+langchain-openai

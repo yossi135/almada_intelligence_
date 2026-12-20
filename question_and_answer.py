@@ -3,7 +3,8 @@ from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 import os
 from langchain_groq import ChatGroq
-from Embeddings_and_retreiver import Storage 
+from Embeddings_and_retreiver import Storage
+from prompts_summary import build_system_prompt
 import streamlit as st
 
 @st.cache_resource
@@ -80,7 +81,7 @@ def ask(question, k=3):
     docs = [d for d, _ in results]
 
     messages = [
-        ("system", Prompt),
+        ("system", build_system_prompt(docs, Prompt)),
         ("human", f"المقتطفات:\n{format_context(docs)}\n\nالسؤال: {question}"),
     ]
     answer = llm.invoke(messages).content

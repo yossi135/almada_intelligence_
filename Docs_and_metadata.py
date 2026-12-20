@@ -2,7 +2,7 @@ import os
 from langchain_core.documents import Document 
 import re 
 import openpyxl
-from torch import tile
+from datetime import datetime
 
 def clean(v):
     if isinstance(v, str):
@@ -108,31 +108,188 @@ def Document_from_excel(file_path='C:\\Users\\almada-AIEnge\\Desktop\\RAG\\تح�
     return DOCUMENTS
 
 
-def Document_from_summary_excel(file_path='C:\\Users\\almada-AIEnge\\Desktop\\RAG\\ملخص المشروع.xlsx 8-2-2026.xlsx',project_name=None):
-    wb=openpyxl.load_workbook(file_path, data_only=True)
-    DOCUMENT=[]
-        
+# ===================== ملف ملخص المشروع (3 شيتات بأشكال مختلفة) =====================
+def month_of(v):
+    return v.strftime("%Y-%m") if isinstance(v, datetime) else None
+
+def text_lines(cell_value):
+    """سطور النص في الخلية (بتتقسم على الأسطر)"""
+    return [clean(l) for l in str(cell_value).split("\n") if clean(l)]
+
+# ---------------------------------------------------------------- مقاولين الباطن
+def load_subcontractors(ws, project_name):
+    title_lines, header, rows = [], None, []
+    for row in ws.iter_rows():
+        cells = {c.column: clean(c.value) for c in row if c.value is not None and clean(c.value) != ""}
+        if not cells:
+            continue
+        if header is None:
+            if "المقاول" in cells.values():
+                header = cells
+            else:
+                for v in cells.values():
+                    title_lines += text_lines(v)
+            continue
+        rows.append(cells)
+
+    section, lines, count = "اعتيادي", [], {"اعتيادي": 0, "ميكانيكا": 0}
+    for cells in rows:
+        a = cells.get(1)
+        if isinstance(a, str) and a.startswith("مقاولين"):
+            section = "ميكانيكا"                         # عنوان فاصل بين الاعتيادي والميكانيكا
+            continue
+        if isinstance(a, str) and a.startswith("الاجمالي"):
+            parts = [f"{header[c]}: {v}" for c, v in cells.items() if c in header and c > 2]
+            extra = [v for c, v in cells.items() if c not in header]
+            line = "الاجمالي (كل المقاولين): " + " | ".join(parts)
+            if extra:
+                line += f" | مجموع 5% ابتدائي + 5% النهائي: {extra[0]}"
+            lines.append(line)
+            continue
+        if is_num(a):
+            count[section] += 1
+            parts = [f"بند رقم {a}"] + [f"{header[c]}: {v}" for c, v in cells.items() if c > 1 and c in header]
+            parts.insert(2, f"القسم: {section}")
+            lines.append(" | ".join(parts))
+
+    total = sum(count.values())
+    head = [f"الملف: {project_name}", f"الشيت: {ws.title.strip()}"] + title_lines
+    head.append(f"عدد المقاولين: {total} (اعتيادي: {count['اعتيادي']}، ميكانيكا: {count['ميكانيكا']})")
+    title = title_lines[0] if title_lines else ws.title.strip()
+    return [Document(page_content="\n".join(head + lines),
+                     metadata={"title": title, "sheet_name": ws.title.strip(),
+                               "project_name": project_name, "doc_type": "subcontractors"})]
+
+# ---------------------------------------------------------------- الموقف المالي
+def load_financial_status(ws, project_name):
+    h = {c.column: c.value for c in ws[1] if c.value is not None}
+    names = {c: clean(v) for c, v in h.items() if isinstance(v, str)}
+    month_cols = {c: month_of(v) for c, v in h.items() if month_of(v)}
+    pairs = [(c, c + 1) for c in month_cols if clean(h.get(c + 1)) == "المستخلص"]
+    pair_cols = {c for p in pairs for c in p}
+    other_dates = {c: m for c, m in month_cols.items() if c not in pair_cols}
+
+    items, category = [], None
+    for r in range(2, ws.max_row + 1):
+        val = lambda col: clean(ws.cell(r, col).value)
+        if val(1) is not None and isinstance(val(1), str) and val(1).startswith("الاجمالي"):
+            break
+        if val(2):
+            category = val(2)
+        invoices = []
+        for amt_c, lab_c in pairs:
+            amt, lab = val(amt_c), val(lab_c)
+            if amt is not None and lab:
+                n = re.search(r"\d+", str(lab))
+                invoices.append((int(n.group()) if n else 0, amt, month_cols[amt_c]))
+        name = val(3)
+        if not name:
+            if items and invoices:                       # صف تكملة للبند اللي قبله
+                items[-1]["invoices"] += invoices
+            continue
+        items.append({"m": val(1), "category": category, "name": name, "invoices": invoices,
+                      "vals": {c: val(c) for c in names if val(c) is not None}})
+
+    docs, n_items = [], len(items)
+    for it in items:
+        inv = sorted(it["invoices"])
+        parts = [f"القسم (البند): {it['category']}", f"المقايسه: {it['name']} (م {it['m']})"]
+        for c in (4, 5):
+            if c in it["vals"]:
+                parts.append(f"{names[c]}: {it['vals'][c]}")
+        if inv:
+            parts.append("المستخلصات: " + " ؛ ".join(f"جاري {n}: {a} (تحت عمود {m})" for n, a, m in inv))
+        for c in sorted(names):
+            if c > 15 and c in it["vals"]:
+                parts.append(f"{names[c]}: {it['vals'][c]}" + (f" (= {round(it['vals'][c]*100, 2)}%)" if names[c] == "نسبة الصرف" and is_num(it['vals'][c]) else ""))
+        for c, m in other_dates.items():
+            if c in it["vals"]:
+                parts.append(f"قيمة تحت عمود {m} (بعد سابق صرفه): {it['vals'][c]}")
+        sheet = ws.title.strip()
+        text = (f"الملف: {project_name}\nالشيت: {sheet}\nعدد البنود في الجدول: {n_items}\n" + " | ".join(parts))
+        docs.append(Document(page_content=text,
+                             metadata={"title": f"الموقف المالي - {it['category']} - {it['name']}",
+                                       "sheet_name": sheet, "project_name": project_name,
+                                       "doc_type": "financial_status"}))
+
+    # مستند الاجمالي (الصفوف تحت الجدول)
+    tot = {}
+    for r in range(2, ws.max_row + 1):
+        a = ws.cell(r, 1).value
+        if isinstance(a, str) and a.strip().startswith("الاجمالي"):
+            tot_row = r; break
+    else:
+        return docs
+    t = lambda col, rr=tot_row: clean(ws.cell(rr, col).value)
+    parts = []
+    for c in (4, 5):
+        parts.append(f"{names[c]}: {t(c)}")
+    for c, m in month_cols.items():
+        if c in pair_cols and t(c) is not None:
+            parts.append(f"مجموع المستخلصات تحت عمود {m}: {t(c)}")
+    for c in sorted(names):
+        if c > 15 and t(c) is not None:
+            parts.append(f"{names[c]}: {t(c)}")
+    lines = ["الاجمالي لكل البنود: " + " | ".join(parts)]
+    r2 = tot_row + 1
+    for c in range(1, ws.max_column + 1):
+        lab = clean(ws.cell(r2, c).value)
+        if lab == "ما تم صرفه":
+            lines.append(f"ما تم صرفه: {t(c + 1, r2)}")
+    for c in range(1, ws.max_column + 1):
+        v = clean(ws.cell(r2, c).value)
+        if is_num(v) and c < 16:
+            lines.append(f"رقم بلا عنوان تحت عمود {month_cols.get(c, c)}: {v}")
+    for rr in range(tot_row + 2, ws.max_row + 1):
+        a = clean(ws.cell(rr, 1).value)
+        if isinstance(a, str) and a.startswith("المتبق"):
+            lines.append(f"المتبقي من الحصر: {t(16, rr)}")
+    sheet = ws.title.strip()
+    docs.append(Document(page_content=f"الملف: {project_name}\nالشيت: {sheet}\nعدد البنود في الجدول: {n_items}\n" + "\n".join(lines),
+                         metadata={"title": "الموقف المالي - الاجمالي", "sheet_name": sheet,
+                                   "project_name": project_name, "doc_type": "financial_status"}))
+    return docs
+
+# ---------------------------------------------------------------- ملخص الشركة
+def load_company_summary(ws, project_name):
+    title_lines, header, lines = [], None, []
+    for row in ws.iter_rows():
+        cells = {c.column: clean(c.value) for c in row if c.value is not None and clean(c.value) != ""}
+        if not cells:
+            continue
+        if header is None:
+            if "الاجمالي" in cells.values() and "البند" in cells.values():
+                header = cells
+            else:
+                for v in cells.values():
+                    title_lines += text_lines(v)
+            continue
+        parts = []
+        for c, v in sorted(cells.items()):
+            if c in header and header[c] == "م":
+                parts.append(f"بند رقم {v}")
+            elif c in header:
+                parts.append(f"{header[c]}: {v}")
+            else:
+                parts.append(f"رقم إضافي بلا عنوان: {v}")
+        lines.append(" | ".join(parts))
+    sheet = ws.title.strip()
+    head = [f"الملف: {project_name}", f"الشيت: {sheet}"] + title_lines
+    return [Document(page_content="\n".join(head + lines),
+                     metadata={"title": title_lines[0] if title_lines else sheet, "sheet_name": sheet,
+                               "project_name": project_name, "doc_type": "company_summary"})]
+
+
+def Document_from_summary_excel(file_path='C:\\Users\\almada-AIEnge\\Desktop\\RAG\\ملخص المشروع.xlsx 8-2-2026.xlsx', project_name=None):
+    wb = openpyxl.load_workbook(file_path, data_only=True)
+    DOCUMENT = []
     for ws in wb:
-     lines = []
-     for row in ws.iter_rows(values_only=True):
-        values = [clean(v) for v in row if v is not None and clean(v) != ""]
-        if not values:
-            continue                      
-        if str(values[0]).startswith("المكتب الفني"):
-            continue                      
-        lines.append(" | ".join(str(v) for v in values))
-
-     if not lines:
-        continue
-
-     title = lines[0]                      
-     if title == "م":                    
-        title = ws.title.strip()
-     if title.startswith('م | البند | المقايسه | اجمالي المقايسة | اجمالي حصر الاعمال | 2025-10-01 00:00:00 | المستخلص | 2025-11-01 00:00:00 | المستخلص | 2025-12-01 00:00:00 | المستخلص | 2026-01-01 00:00:00 | المستخلص | 2026-02-01 00:00:00 | المستخلص | اجمالي المستخلصات | التامين 10% | ختامي المستخلصات | نسبة الصرف | سابق صرفه | 2026-01-01 00:00:00'):
-        title='موقف الشركة المالي لختامي مشروع العبور'
-     DOCUMENT.append(
-         Document(page_content="\n".join(lines),
-                   metadata={"title": title, "sheet_name": ws.title.strip(), 
-                             "project_name": project_name}))
+        name = ws.title.strip()
+        if "مقاولين" in name:
+            DOCUMENT += load_subcontractors(ws, project_name)
+        elif name.startswith("ملخص"):
+            DOCUMENT += load_company_summary(ws, project_name)
+        else:
+            DOCUMENT += load_financial_status(ws, project_name)
     print(f"عدد المستندات: {len(DOCUMENT)}")
     return DOCUMENT
